@@ -161,16 +161,32 @@ fetch_image() {
 
   FETCHED_IMAGE="$cached"
 
+  # Verification fails closed. Anything that reaches virt-customize is baked
+  # into a template and cloned indefinitely, so "could not check" must not be
+  # treated the same as "checked and fine".
   local sums expected actual
   if ! sums=$(curl -fsSL "$sums_url" 2>/dev/null); then
-    warn "could not fetch ${sums_url} — skipping checksum verification"
-    return 0
+    if [[ ${ALLOW_UNVERIFIED_IMAGE:-no} == yes ]]; then
+      warn "could not fetch ${sums_url} — continuing UNVERIFIED as requested"
+      return 0
+    fi
+    FETCHED_IMAGE=""
+    die "could not fetch the checksum manifest: ${sums_url}
+     ${base} has not been verified, so the build stops rather than baking an
+     unchecked image into a template. Retry, or pass --allow-unverified-image
+     if you genuinely cannot reach the manifest."
   fi
   # Debian writes "hash  name", Ubuntu writes "hash *name".
   expected=$(printf '%s\n' "$sums" | awk -v f="$base" '{gsub(/^\*/,"",$2)} $2==f {print $1; exit}')
   if [[ -z $expected ]]; then
-    warn "${base} not listed in the sums file — skipping verification"
-    return 0
+    if [[ ${ALLOW_UNVERIFIED_IMAGE:-no} == yes ]]; then
+      warn "${base} not listed in the manifest — continuing UNVERIFIED as requested"
+      return 0
+    fi
+    FETCHED_IMAGE=""
+    die "${base} is not listed in ${sums_url}
+     That usually means the image URL and the manifest have drifted apart.
+     Pass --allow-unverified-image only if you are certain the image is sound."
   fi
   step "verifying ${algo}sum"
   actual=$("${algo}sum" "$cached" | awk '{print $1}')

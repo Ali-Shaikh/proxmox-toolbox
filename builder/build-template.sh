@@ -42,6 +42,7 @@ ALLOW_REPLACE=no
 KEEP_IMAGES=no
 ONBOOT=1
 USE_KVM=auto
+ALLOW_UNVERIFIED_IMAGE=no
 
 CREATED_VMID=""
 WORKDIR=""
@@ -81,6 +82,10 @@ ${BD}Options${CL}
                      you are asked. Nothing is chosen for you.
   --replace          destroy an existing VM/template at --vmid first
   --keep-images      keep intermediate images for inspection
+  --allow-unverified-image
+                     proceed when the distro's checksum manifest cannot be
+                     fetched or does not list the image. Off by default:
+                     an unverified image would be baked into every clone.
   -h, --help         this message
 
 ${BD}Examples${CL}
@@ -145,6 +150,7 @@ while (($#)); do
   --kvm) USE_KVM=yes; shift ;;
   --replace) ALLOW_REPLACE=yes; shift ;;
   --keep-images) KEEP_IMAGES=yes; shift ;;
+  --allow-unverified-image) ALLOW_UNVERIFIED_IMAGE=yes; shift ;;
   -h | --help) usage; exit 0 ;;
   *) usage >&2; die "unknown argument: $1" ;;
   esac

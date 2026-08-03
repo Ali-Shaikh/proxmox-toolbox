@@ -171,18 +171,22 @@ write_files:
       apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
       systemctl enable --now docker
 
-      # Every account that can log in should be able to reach the socket.
-      # The cloud-init user does not exist when the template is built, so this
-      # runs here rather than being baked in.
+      # Membership of the docker group is equivalent to root on this guest, so
+      # grant it to the cloud-init user only — not to every account that can
+      # log in.
       getent group docker >/dev/null || groupadd docker
-      while IFS=: read -r name _ uid _ _ _ shell; do
-        [ "$uid" -ge 1000 ] && [ "$uid" -lt 65534 ] || continue
-        case "$shell" in */nologin|*/false) continue ;; esac
-        usermod -aG docker "$name" || true
-      done < /etc/passwd
+      if id -u debian >/dev/null 2>&1; then
+        usermod -aG docker debian
+      fi
 
-      # Node.js 24
-      curl -fsSL https://deb.nodesource.com/setup_24.x | bash -
+      # Node.js 24. NodeSource's setup_*.x script only adds their apt repo, so
+      # configure it directly against a pinned key rather than piping a mutable
+      # remote script into root's shell.
+      install -m 0755 -d /etc/apt/keyrings
+      curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg
+      chmod a+r /etc/apt/keyrings/nodesource.gpg
+      echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_24.x nodistro main" > /etc/apt/sources.list.d/nodesource.list
+      apt-get update
       apt-get install -y nodejs
       npm install -g pnpm openclaw@latest
 

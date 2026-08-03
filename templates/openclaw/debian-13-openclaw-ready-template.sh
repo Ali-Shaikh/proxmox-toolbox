@@ -322,18 +322,30 @@ write_files:
       echo "=== OpenClaw Installation Started at $(date) ==="
       update_progress "Starting installation..."
 
-      # Install Tailscale
+      # Install Tailscale from their signed apt repository. Both this and the
+      # Node install below used to pipe a remote script into a root shell,
+      # which bakes whatever was served that day into every clone.
       update_progress "Installing Tailscale..."
-      curl -fsSL https://tailscale.com/install.sh | sh
+      install -m 0755 -d /usr/share/keyrings
+      . /etc/os-release
+      curl -fsSL "https://pkgs.tailscale.com/stable/debian/${VERSION_CODENAME}.noarmor.gpg" -o /usr/share/keyrings/tailscale-archive-keyring.gpg
+      curl -fsSL "https://pkgs.tailscale.com/stable/debian/${VERSION_CODENAME}.tailscale-keyring.list" -o /etc/apt/sources.list.d/tailscale.list
+      apt-get update
+      apt-get install -y tailscale
       if command -v tailscale &> /dev/null; then
         echo "Tailscale version: $(tailscale version)"
       else
         echo "WARNING: Tailscale installation may have failed"
       fi
 
-      # Install Node.js 24
+      # Install Node.js 24 from NodeSource's signed apt repository. Their
+      # setup_*.x script does nothing more than configure this.
       update_progress "Installing Node.js 24..."
-      curl -fsSL https://deb.nodesource.com/setup_24.x | bash -
+      install -m 0755 -d /etc/apt/keyrings
+      curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg
+      chmod a+r /etc/apt/keyrings/nodesource.gpg
+      echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_24.x nodistro main" > /etc/apt/sources.list.d/nodesource.list
+      apt-get update
       apt-get install -y nodejs
       echo "Node.js version: $(node --version)"
       echo "npm version: $(npm --version)"

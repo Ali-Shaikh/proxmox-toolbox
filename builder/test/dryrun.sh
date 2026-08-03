@@ -264,6 +264,28 @@ bake_has docker "docker profile installs Docker CE" \
 bake_has docker "docker group is set via cloud-init default_user" \
   '/etc/cloud/cloud.cfg.d/99-docker-group.cfg' 'default_user'
 
+# Membership of the docker group is root-equivalent on the guest, so the
+# fallback must name the single cloud-init account, never sweep /etc/passwd.
+bake_has docker "docker group fallback targets only the cloud-init user" \
+  'DOCKER_CI_USER="debian"' 'usermod -aG docker "$DOCKER_CI_USER"'
+if grep -q 'done < /etc/passwd' /out/provision-docker.sh; then
+  fail "docker-group fallback sweeps every account in /etc/passwd"
+else
+  pass "docker-group fallback does not sweep /etc/passwd"
+fi
+
+# Piping a mutable remote script into root's shell bakes whatever it served
+# that day into every clone.
+pipe_offenders="$(grep -lE 'curl[^|]*\|[[:space:]]*(bash|sh)( |$)' /out/provision-*.sh 2>/dev/null || true)"
+if [[ -n $pipe_offenders ]]; then
+  fail "profiles pipe a remote script into a root shell:"
+  printf '%s\n' "$pipe_offenders" | sed 's/^/      /'
+else
+  pass "no profile pipes a remote script into a root shell"
+fi
+bake_has openclaw "node comes from a signed apt repo, not curl|bash" \
+  'nodesource-repo.gpg.key' 'signed-by=/etc/apt/keyrings/nodesource.gpg'
+
 bake_has portainer "portainer profile installs Docker CE too (shared helper)" \
   'docker-ce docker-ce-cli containerd.io' 'docker-group-fixup.service'
 bake_has portainer "portainer pre-fetches the image with skopeo" \
@@ -343,6 +365,52 @@ if ls /tmp/pve-template-keys.* >/dev/null 2>&1; then
 else
   pass "temp key file cleaned up"
 fi
+
+echo
+echo "── image verification ────────────────────────────────────"
+# Anything that reaches virt-customize is baked into a template and cloned
+# indefinitely, so "could not check" must not pass for "checked and fine".
+cp /stub/curl /stub/curl.bak
+cat > /stub/curl <<'EOF'
+#!/bin/bash
+for a in "$@"; do
+  case "$a" in *SHA512SUMS|*SHA256SUMS) exit 22 ;; esac   # manifest unreachable
+done
+for ((i=1;i<=$#;i++)); do [[ ${!i} == -o ]] && { j=$((i+1)); : > "${!j}"; }; done
+exit 0
+EOF
+chmod +x /stub/curl
+if build --profile base --vmid 9300 --storage local-lvm --no-kvm >/tmp/o 2>&1; then
+  fail "built a template from an unverified image"
+else
+  grep -q 'has not been verified' /tmp/o &&
+    pass "refuses to bake when the checksum manifest is unreachable" ||
+    { fail "failed for the wrong reason"; tail -3 /tmp/o | sed 's/^/      /'; }
+fi
+if build --profile base --vmid 9301 --storage local-lvm --no-kvm --allow-unverified-image >/tmp/o 2>&1; then
+  pass "--allow-unverified-image is an explicit opt-out"
+else
+  fail "--allow-unverified-image did not allow the build"; tail -3 /tmp/o | sed 's/^/      /'
+fi
+
+# A manifest that loads but omits the image must fail the same way.
+cat > /stub/curl <<'EOF'
+#!/bin/bash
+for a in "$@"; do
+  case "$a" in *SHA512SUMS|*SHA256SUMS) echo "deadbeef  some-other-image.qcow2"; exit 0 ;; esac
+done
+for ((i=1;i<=$#;i++)); do [[ ${!i} == -o ]] && { j=$((i+1)); : > "${!j}"; }; done
+exit 0
+EOF
+chmod +x /stub/curl
+if build --profile base --vmid 9302 --storage local-lvm --no-kvm >/tmp/o 2>&1; then
+  fail "built despite the image being absent from the manifest"
+else
+  grep -q 'is not listed in' /tmp/o &&
+    pass "refuses when the image is absent from the manifest" ||
+    { fail "failed for the wrong reason"; tail -3 /tmp/o | sed 's/^/      /'; }
+fi
+mv /stub/curl.bak /stub/curl
 
 echo
 echo "── in-use VMID guard ─────────────────────────────────────"

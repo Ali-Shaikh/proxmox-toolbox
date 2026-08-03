@@ -7,6 +7,10 @@
 # Docker CE, Buildx and Compose, plus the bits that make it safe to clone.
 # Used by the 'docker' and 'portainer' profiles.
 bake_docker_ce() {
+  local ciuser="${1:-${CIUSER:-root}}"
+  cat <<BAKE
+DOCKER_CI_USER="${ciuser}"
+BAKE
   cat <<'BAKE'
 # --- Docker apt repository --------------------------------------------------
 install -m 0755 -d /etc/apt/keyrings
@@ -95,9 +99,16 @@ with open(OUT, "w") as fh:
 print("default_user groups ->", ", ".join(groups))
 PYEOF
 
-# Fallback: covers images whose defaults live somewhere the above did not find,
-# and anyone who changes --ciuser after the fact.
+# Fallback: covers images whose defaults live somewhere the above did not find.
 #
+# Membership of the docker group is equivalent to root on the guest, so this
+# grants it to the one configured cloud-init account and nothing else. An
+# earlier version swept every login-capable UID in /etc/passwd, which would
+# hand root-equivalent access to any additional account a clone happens to
+# carry.
+mkdir -p /etc/default
+echo "DOCKER_CI_USER=${DOCKER_CI_USER}" > /etc/default/docker-group-fixup
+
 # Ordering matters here. cloud-init.target is itself After=multi-user.target, so
 # a unit that is WantedBy=multi-user.target *and* After=cloud-final.service
 # closes an ordering cycle, and systemd resolves it by silently dropping the
@@ -106,12 +117,11 @@ PYEOF
 cat > /usr/local/sbin/docker-group-fixup <<'EOF'
 #!/bin/bash
 set -eu
+. /etc/default/docker-group-fixup
 getent group docker >/dev/null || groupadd docker
-while IFS=: read -r name _ uid _ _ _ shell; do
-  [ "$uid" -ge 1000 ] && [ "$uid" -lt 65534 ] || continue
-  case "$shell" in */nologin|*/false) continue ;; esac
-  usermod -aG docker "$name" || true
-done < /etc/passwd
+if [ -n "${DOCKER_CI_USER:-}" ] && id -u "$DOCKER_CI_USER" >/dev/null 2>&1; then
+  usermod -aG docker "$DOCKER_CI_USER"
+fi
 touch /var/lib/.docker-group-applied
 EOF
 chmod 0755 /usr/local/sbin/docker-group-fixup
