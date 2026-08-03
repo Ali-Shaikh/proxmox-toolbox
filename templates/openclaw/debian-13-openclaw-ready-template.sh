@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
 # ===== PRODUCTION-READY OPENCLAW PROXMOX TEMPLATE =====
 # This script creates a Debian 13 VM template with OpenClaw pre-installed
@@ -13,6 +13,8 @@
 # - Access info helper command
 # - Proper error handling
 #
+set -euo pipefail
+
 # ===== CONFIGURABLE PARAMETERS =====
 
 VMID=10010
@@ -22,15 +24,62 @@ MEMORY=4096
 SOCKETS=1
 CORES=2
 DISK_ADDITIONAL_SIZE="+15G"
+BRIDGE="vmbr0"
 
 IMAGE_URL="https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2"
-IMAGE_PATH="/var/lib/vz/template/iso/$(basename ${IMAGE_URL})"
+IMAGE_PATH="/var/lib/vz/template/iso/$(basename "${IMAGE_URL}")"
 
 CI_USER="debian"
-CI_PASSWORD="$(openssl passwd -6 debian)" # For production, use a stronger password
 
-# Replace with your actual SSH public key
-echo "ssh-rsa " > ~/ssh.pub
+# Public key installed into the template. REQUIRED — set it here or export it.
+#   SSH_PUBKEY='ssh-ed25519 AAAAC3Nza... you@host' ./this-script.sh
+SSH_PUBKEY="${SSH_PUBKEY:-}"
+
+# A random cloud-init password is generated and saved alongside the template.
+CI_PASSWORD_PLAIN="${CI_PASSWORD_PLAIN:-}"
+
+# Destroying an existing VM is opt-in. Run with REPLACE=yes to rebuild.
+REPLACE="${REPLACE:-no}"
+# ===================================
+
+# ----- preflight -----
+[[ $EUID -eq 0 ]] || { echo "Run as root on the Proxmox node." >&2; exit 1; }
+command -v qm >/dev/null || { echo "'qm' not found — run this on a Proxmox VE node." >&2; exit 1; }
+
+if [[ -z $SSH_PUBKEY ]]; then
+  cat >&2 <<'MSG'
+SSH_PUBKEY is not set.
+
+Edit the SSH_PUBKEY line near the top of this script, or run:
+
+  SSH_PUBKEY='ssh-ed25519 AAAAC3Nza... you@host' ./debian-13-openclaw-ready-template.sh
+
+MSG
+  exit 1
+fi
+
+# Written and read from one path. The original wrote an empty "ssh-rsa " to
+# ~/ssh.pub and handed that to qm, producing a template with an unusable key.
+KEYFILE="$(mktemp)"
+trap 'rm -f "$KEYFILE"' EXIT
+chmod 600 "$KEYFILE"
+printf '%s\n' "$SSH_PUBKEY" >"$KEYFILE"
+
+if [[ -z $CI_PASSWORD_PLAIN ]]; then
+  CI_PASSWORD_PLAIN="$(openssl rand -base64 18)"
+fi
+CI_PASSWORD="$(openssl passwd -6 "$CI_PASSWORD_PLAIN")"
+
+# ----- existing VMID -----
+if qm status "$VMID" &>/dev/null || pct status "$VMID" &>/dev/null; then
+  if [[ $REPLACE == yes ]]; then
+    echo "==> Destroying existing VM ${VMID} (REPLACE=yes)"
+    qm destroy "$VMID" --purge
+  else
+    echo "VMID ${VMID} is already in use. Re-run with REPLACE=yes to overwrite it." >&2
+    exit 1
+  fi
+fi
 
 # Download Debian 13 Cloud Image
 if [ ! -f "${IMAGE_PATH}" ]; then
@@ -42,9 +91,6 @@ fi
 
 set -x
 
-# Destroy existing VM if it exists
-qm destroy $VMID 2>/dev/null || true
-
 # Create VM
 qm create ${VMID} \
   --name "${VM_NAME}" \
@@ -52,10 +98,10 @@ qm create ${VMID} \
   --memory ${MEMORY} \
   --cores ${CORES} \
   --agent 1 \
-  --bios ovmf --machine q35 --efidisk0 ${STORAGE}:0,pre-enrolled-keys=0 \
-  --cpu host --socket ${SOCKETS} --cores ${CORES} \
+  --bios ovmf --machine q35 --efidisk0 "${STORAGE}:0,efitype=4m,pre-enrolled-keys=0" \
+  --cpu host --sockets ${SOCKETS} \
   --vga serial0 --serial0 socket \
-  --net0 virtio,bridge=vmbr0
+  --net0 "virtio,bridge=${BRIDGE}"
 
 # Import disk
 qm importdisk ${VMID} "${IMAGE_PATH}" ${STORAGE}
@@ -276,18 +322,30 @@ write_files:
       echo "=== OpenClaw Installation Started at $(date) ==="
       update_progress "Starting installation..."
 
-      # Install Tailscale
+      # Install Tailscale from their signed apt repository. Both this and the
+      # Node install below used to pipe a remote script into a root shell,
+      # which bakes whatever was served that day into every clone.
       update_progress "Installing Tailscale..."
-      curl -fsSL https://tailscale.com/install.sh | sh
+      install -m 0755 -d /usr/share/keyrings
+      . /etc/os-release
+      curl -fsSL "https://pkgs.tailscale.com/stable/debian/${VERSION_CODENAME}.noarmor.gpg" -o /usr/share/keyrings/tailscale-archive-keyring.gpg
+      curl -fsSL "https://pkgs.tailscale.com/stable/debian/${VERSION_CODENAME}.tailscale-keyring.list" -o /etc/apt/sources.list.d/tailscale.list
+      apt-get update
+      apt-get install -y tailscale
       if command -v tailscale &> /dev/null; then
         echo "Tailscale version: $(tailscale version)"
       else
         echo "WARNING: Tailscale installation may have failed"
       fi
 
-      # Install Node.js 24
+      # Install Node.js 24 from NodeSource's signed apt repository. Their
+      # setup_*.x script does nothing more than configure this.
       update_progress "Installing Node.js 24..."
-      curl -fsSL https://deb.nodesource.com/setup_24.x | bash -
+      install -m 0755 -d /etc/apt/keyrings
+      curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg
+      chmod a+r /etc/apt/keyrings/nodesource.gpg
+      echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_24.x nodistro main" > /etc/apt/sources.list.d/nodesource.list
+      apt-get update
       apt-get install -y nodejs
       echo "Node.js version: $(node --version)"
       echo "npm version: $(npm --version)"
@@ -405,13 +463,30 @@ CLOUDCONFIG
 qm set $VMID --cicustom "vendor=local:snippets/debian13_openclaw_ready.yaml"
 qm set $VMID --tags debian-template,openclaw-ready,nodejs24,production
 qm set ${VMID} --ciuser ${CI_USER} --cipassword "${CI_PASSWORD}"
-qm set $VMID --sshkeys ~/ssh.pub
+qm set $VMID --sshkeys "$KEYFILE"
 qm set $VMID --ipconfig0 ip=dhcp
 
 # Convert to template
 qm template ${VMID}
 
+set +x
+
+CRED_FILE="/root/${VM_NAME}-${VMID}.credentials"
+umask 077
+cat >"$CRED_FILE" <<EOF
+Template : ${VM_NAME} (VMID ${VMID})
+Built    : $(date -Is)
+Username : ${CI_USER}
+Password : ${CI_PASSWORD_PLAIN}
+
+Every clone inherits this password until you change it under
+VM > Cloud-Init in the Proxmox UI. Delete this file once noted:
+  rm -f ${CRED_FILE}
+EOF
+chmod 600 "$CRED_FILE"
+
 echo ""
+echo "Credentials written to ${CRED_FILE}"
 echo "=========================================="
 echo "PRODUCTION TEMPLATE CREATED SUCCESSFULLY"
 echo "=========================================="
