@@ -73,12 +73,20 @@ proxmox-toolbox/
 │   ├── profiles/             what it can bake (one file per profile)
 │   ├── lib/                  internals: common.sh, bake-helpers.sh
 │   └── test/dryrun.sh        dry-run suite (Docker; no Proxmox node needed)
-└── templates/            ← Option 2: standalone one-file scripts
-    ├── README.md             index and per-script notes
-    ├── lyra/                 debian-13-docker-playground.sh
-    ├── openclaw/             debian-13-openclaw-ready-template.sh
-    └── ubuntu/               base and k8s cloud-init templates
+├── templates/            ← Option 2: standalone one-file scripts
+│   ├── README.md             index and per-script notes
+│   ├── lyra/                 debian-13-docker-playground.sh
+│   ├── openclaw/             debian-13-openclaw-ready-template.sh
+│   └── ubuntu/               base and k8s cloud-init templates
+└── windows/              ← Windows guests: notes, no scripts
 ```
+
+## Windows guests
+
+Both options above build Linux templates. Windows needs a different pipeline
+entirely — Setup has to run, so nothing can be baked offline — and the usual
+guides do not work on Proxmox because it has no virtual floppy for the answer
+file. See **[windows/README.md](windows/README.md)** for the approach.
 
 ## Requirements
 
